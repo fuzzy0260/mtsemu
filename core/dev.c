@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #define NOW sh4_now(&cpu)
 int log_dev; void (*audio_out)(const int16_t *, int);
 #define LOG(...) do { if (log_dev) { log_dev--; fprintf(stderr, __VA_ARGS__); } } while (0)
@@ -178,9 +179,36 @@ int dev_wr(u32 a, int size, u32 v) {
         return 1; }
     return 0;
 }
+/* ---- GPS and dead reckoning module on SCIF2, 115200 baud: one $LGGDR (position) and one $LGGSV (satellites) line a second.
+   Coordinates are WGS84 degrees * 1e7. The two hex digits before CR LF are the xor of everything between '$' and them. */
+int mach_listening(int p);
+struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
+static u64 gps_t; static char gps_c[64]; static int gps_n;
+static int gps_read(const char *s, struct Gps *g) {
+    double a, o, h = 0; char c; if (!strcmp(s, "off")) { g->on = 0; return 1; }
+    int n = sscanf(s, " %lf%*[ ,]%lf%*[ ,]%lf %c", &a, &o, &h, &c); if (n != 2 && n != 3) return 0;
+    if (n == 2) { int e = 0; sscanf(s, " %*lf%*[ ,]%*lf%*[ ,]%n", &e); if (!e) sscanf(s, " %*lf%*[ ,]%*lf%n", &e); if (s[e]) return 0; }
+    if (!(a > 30 && a < 40 && o > 120 && o < 140 && h >= 0 && h <= 360)) return 0;      /* tg_position drops anything else */
+    g->lat = a; g->lon = o; g->head = h; g->on = 1; return 1;
+}
+int gps_check(const char *s) { struct Gps g; return gps_read(s, &g); }
+int gps_parse(const char *s) { return gps_read(s, &gps); }
+static void gps_line(const char *s) { char b[400]; u8 x = 0; for (const char *p = s + 1; *p; p++) x ^= (u8)*p; int n = snprintf(b, sizeof b, "%s%02X\r\n", s, x); mach_key(2, b, n); }
+void gps_rx(u8 v) {
+    if (v == '$') gps_n = 0; if (gps_n < 63) gps_c[gps_n++] = (char)v; if (v != '\n') return;
+    gps_c[gps_n] = 0; gps_n = 0; if (!strncmp(gps_c, "$LGCMDVER", 9)) mach_key(2, "$LGVER100100\r\n", 14);
+}
+static void gps_tick(void) {
+    if (gps_t > NOW + SEC) gps_t = 0; if (NOW < gps_t) return; gps_t = NOW - NOW % SEC + SEC; if (!mach_listening(2)) return;
+    static time_t t0; static u64 n0; if (!t0 || NOW < n0) { t0 = time(0); n0 = NOW; } time_t t = t0 + 9 * 3600 + (time_t)((NOW - n0) / SEC); struct tm *u = gmtime(&t);
+    char d[24], b[380]; snprintf(d, sizeof d, "%02d%02d%04d,%02d%02d%02d", u->tm_mday, u->tm_mon + 1, u->tm_year + 1900, u->tm_hour, u->tm_min, u->tm_sec); double la = gps.lat * 1e7, lo = gps.lon * 1e7;
+    /* date as ddmmyyyy, time (Korean: the unit shows it unchanged), time quality, A/V, lat, N, lon, E, fix 3D, hdop, pdop, speed, heading, odometer, satellites seen/used, situation, antenna, verified, -, gyro sum, nominal, scale, pulses, speed scale, gyro ok, odometer ok, - */
+    snprintf(b, sizeof b, "$LGGDR,%s,%d,%c,%09.0f,N,%010.0f,E,%d,%03d,%03d,%04.0f,%04.0f,0,%02d,%02d,0000,1,1,000,204800,204800,001000,0,1000,Y,Y,0,", d, gps.on ? 2 : 1, gps.on ? 'A' : 'V', la, lo, gps.on ? 3 : 1, gps.on ? 10 : 99, gps.on ? 15 : 99, gps.kmh * 10, gps.head * 10, gps.on ? 8 : 0, gps.on ? 8 : 0); gps_line(b);
+    snprintf(b, sizeof b, "$LGGSV,%09.0f,N,%010.0f,E,%.0f,%.0f,%d,%s", la, lo, gps.kmh * 10, gps.head * 10, gps.on ? 8 : 0, gps.on ? "0245045120,0545060045,0744030200,1243055300,1542070010,2146040150,2541020240,2943035330," : ""); gps_line(b);
+}
 u64 coral_now(void) { return NOW; } u64 coral_frame_len(void) { return SEC / 60; }
-void dev_tick(void) { audio_tick(); coral_tick(); tp_tick(); ic_tick(); mcu_tick(); }
-u64 dev_next(void) { u64 n = coral_next(); if (((da[0].acr | da[1].acr) & 1) && NOW + A_STEP < n) n = NOW + A_STEP; if (tp.down && tp.t + SEC / 100 < n) n = tp.t + SEC / 100; if (ic_st && ic_st != 3 && ic_t < n) n = ic_t; if (mc_h != mc_e && mc_q[mc_h & 15].t < n) n = mc_q[mc_h & 15].t; return n; }
+void dev_tick(void) { audio_tick(); coral_tick(); tp_tick(); ic_tick(); mcu_tick(); gps_tick(); }
+u64 dev_next(void) { u64 n = coral_next(); if (gps_t < n) n = gps_t; if (((da[0].acr | da[1].acr) & 1) && NOW + A_STEP < n) n = NOW + A_STEP; if (tp.down && tp.t + SEC / 100 < n) n = tp.t + SEC / 100; if (ic_st && ic_st != 3 && ic_t < n) n = ic_t; if (mc_h != mc_e && mc_q[mc_h & 15].t < n) n = mc_q[mc_h & 15].t; return n; }
 #define S(x) f(&x, sizeof x)
 void dev_snap(void (*f)(void *, size_t)) { S(hd); S(ac); S(hac_cr); S(hac_ar); S(hac_dr); S(hac_tier); S(hac_rier); S(hac_acr); S(hac_rsr); S(dcr); S(da); S(tp); S(ic); S(ic_t); S(ic_st); S(im); S(im_ptr); S(im_first); S(mc_b); S(mc_n); S(mc_q); S(mc_h); S(mc_e); S(keys_up); }
 int audio_rate(void) { return (int)dma_rate(); }

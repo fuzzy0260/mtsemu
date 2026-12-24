@@ -60,9 +60,9 @@ static void sound(const int16_t *p, int n) {
     wr = w;
 }
 
-/* ---- serial ports: 0 microcomputer, 1 console, 2 unused */
+/* ---- serial ports: 0 microcomputer, 1 console, 2 GPS receiver */
 static std::string plog; static bool prep;                                      /* console output while preparing */
-static void uart(int port, u8 ch) { if (port == 0) mcu_rx(ch); else if (port == 1 && ch) { if (prep) plog += (char)ch; Lock l; if (con.size() < 1 << 20) con += (char)ch; } }
+static void uart(int port, u8 ch) { if (port == 0) mcu_rx(ch); else if (port == 2) gps_rx(ch); else if (port == 1 && ch) { if (prep) plog += (char)ch; Lock l; if (con.size() < 1 << 20) con += (char)ch; } }
 static void note(State s, const char *t) { Lock l; info.state = s; info.note = t; }
 static double emu() { return (double)cpu.icount / SEC; }
 static void show() { static uint32_t b[1024 * 768]; int w, h; if (!coral_frame(b, &w, &h)) return; Lock l; if (w != pw || h != ph || memcmp(pix, b, (size_t)w * h * 4)) { memcpy(pix, b, (size_t)w * h * 4); pw = w; ph = h; pser++; } }
@@ -136,6 +136,7 @@ static DWORD WINAPI run(void *) {
             case 't': if (v.a) { if (!tdown) tdown = emu(); tup = 0; touch_set(1, 57 + v.b * (3938 - 57) / 399, 3971 + v.c * (247 - 3971) / 233); } else if (tdown) tup = max(emu(), tdown + 0.2); break;
             case 'c': mach_key(1, v.s.c_str(), (int)v.s.size()); break;
             case 'i': alt_level = v.a; break;
+            case 'g': gps_parse(v.s.c_str()); break;
             case 's': note(SAVING, "저장 중"); { bool ok = save_state(); note(RUNNING, ok ? "" : "상태를 저장하지 못했습니다"); } w0 = now(); v0 = cpu.icount; break;
             case 'p': for (int i = 0; i < 10; i++) { key_set(i, 0); kheld[i] = false; kup[i] = 0; } tdown = tup = 0; mach_cold(); card_open(map.string().c_str()); note(RUNNING, ""); w0 = now(); v0 = vm = cpu.icount; blank(); break;
         }
@@ -165,6 +166,7 @@ void player_type(const std::string &s) { post({ 'c', 0, 0, 0, s }); }
 void player_power() { post({ 'p' }); }
 void player_ignition(bool on) { post({ 'i', on }); }
 void player_mute(bool on) { muted = on; }
+bool player_gps(const std::string &s) { if (!gps_check(s.c_str())) return false; post({ 'g', 0, 0, 0, s }); return true; }
 void player_save() { post({ 's' }); }
 Info player_info() { Lock l; return info; }
 bool player_frame(uint32_t *o, int *w, int *h, unsigned *s) { Lock l; if (*s == pser) return false; *s = pser; *w = pw; *h = ph; memcpy(o, pix, (size_t)pw * ph * 4); return true; }

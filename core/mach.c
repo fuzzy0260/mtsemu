@@ -98,6 +98,7 @@ static void scif_irq(int p) {
     irq_set(scif_evt[p] + 0x20, rx && (scif[p].scr & 0x40));
     irq_set(scif_evt[p] + 0x60, (scif[p].scr & 0xa0) == 0xa0);
 }
+int mach_listening(int p) { return (scif[p].scr & 0x50) == 0x50; }   /* receiver and its interrupt are on */
 void mach_key(int p, const char *s, int n) { while (n--) { scif[p].rx[scif[p].rt] = (u8)*s++; scif[p].rt = (scif[p].rt + 1) & 4095; } scif_irq(p); }
 static u32 scif_rd(int p, u32 o) {
     int n = rxn(p); if (n > 128) n = 128;

@@ -12,6 +12,7 @@ void player_type(const std::string &s);              /* text for the QNX console
 void player_power();                                 /* power cycle; flash keeps its contents */
 void player_ignition(bool on);
 void player_mute(bool on);
+bool player_gps(const std::string &s);               /* "lat,lon[,heading]" in WGS84 degrees, or "off"; false when it is not a place in Korea */
 void player_save();
 Info player_info();
 bool player_frame(uint32_t *px, int *w, int *h, unsigned *serial);   /* copies when newer than *serial */

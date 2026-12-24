@@ -5,7 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-static void out(int p, u8 ch) { static int last = -1; if (p == 0) { mcu_rx(ch); return; } if (p != 1) { if (last != p) fprintf(stderr, "<s%d>", p); last = p; fprintf(stderr, "%02x ", ch); return; } last = p; putchar(ch); fflush(stdout); }
+static void out(int p, u8 ch) { static int last = -1; if (p == 0) { mcu_rx(ch); return; } if (p == 2) { gps_rx(ch); return; } if (p != 1) { if (last != p) fprintf(stderr, "<s%d>", p); last = p; fprintf(stderr, "%02x ", ch); return; } last = p; putchar(ch); fflush(stdout); }
 static void regs(void) {
     SH4 *c = &cpu; fprintf(stderr, "pc=%08x pr=%08x sr=%08x vbr=%08x gbr=%08x spc=%08x ssr=%08x tea=%08x expevt=%x pteh=%08x\n", c->pc, c->pr, c->sr | c->t, c->vbr, c->gbr, c->spc, c->ssr, c->tea, c->expevt, c->pteh);
     for (int i = 0; i < 16; i++) fprintf(stderr, "r%d=%08x%s", i, c->r[i], (i & 7) == 7 ? "\n" : " ");
@@ -18,9 +18,9 @@ void mach_exc(SH4 *c, u32 code, u32 pc) {
     fprintf(stderr, "[exc %x op=%04x sr=%08x pc=%08x tea=%08x pr=%08x asid=%x]\n", code, op, c->sr, pc, c->tea, c->pr, c->pteh & 255);
 }
 /* -T file: count how often the listed code addresses ("hex name" lines) run, per address space */
-static struct { u32 a; char nm[64]; u32 n[256]; } *tf; static int ntf; static short tfh[65536];
-static int tf_hook(SH4 *c, u32 pc) { int i = tfh[(pc >> 1) & 65535]; for (; i; i--) { if (tf[i - 1].a == pc) { tf[i - 1].n[c->pteh & 255]++; break; } if (((tf[i - 1].a >> 1) & 65535) > ((pc >> 1) & 65535)) break; } return 0; }
-static void tf_load(const char *p) { FILE *f = fopen(p, "r"); tf = calloc(4096, sizeof *tf); while (f && ntf < 4096 && fscanf(f, "%x %63s", &tf[ntf].a, tf[ntf].nm) == 2) { ntf++; tfh[(tf[ntf - 1].a >> 1) & 65535] = (short)ntf; } if (f) fclose(f); sh4_step_hook = tf_hook; }
+static struct { u32 a; char nm[64]; u32 n[256]; int next; } *tf; static int ntf; static short tfh[65536];
+static int tf_hook(SH4 *c, u32 pc) { for (int i = tfh[(pc >> 1) & 65535]; i; i = tf[i - 1].next) if (tf[i - 1].a == pc) { tf[i - 1].n[c->pteh & 255]++; break; } return 0; }
+static void tf_load(const char *p) { FILE *f = fopen(p, "r"); tf = calloc(16384, sizeof *tf); while (f && ntf < 16384 && fscanf(f, "%x %63s", &tf[ntf].a, tf[ntf].nm) == 2) { short *h = &tfh[(tf[ntf].a >> 1) & 65535]; tf[ntf].next = *h; *h = (short)++ntf; } if (f) fclose(f); sh4_step_hook = tf_hook; }
 static void tf_show(void) { for (int i = 0; i < ntf; i++) for (int s = 0; s < 256; s++) if (tf[i].n[s]) fprintf(stderr, "HIT %02x %7u %08x %s\n", s, tf[i].n[s], tf[i].a, tf[i].nm); }
 static FILE *wav; static unsigned wavn;
 static void wav_put(const int16_t *lr, int n) { fwrite(lr, 4, n, wav); wavn += n * 4; }
@@ -29,7 +29,7 @@ static void wav_end(void) { u32 h[11] = { 0x46464952, wavn + 36, 0x45564157, 0x2
 static void tap(int d, int x, int y) { touch_set(d, 57 + x * (3938 - 57) / 399, 3971 + y * (247 - 3971) / 233); }
 extern u64 n_loop, n_mmio;
 int main(int ac, char **av) {
-    const char *vdump = 0, *load = 0, *keep = 0, *shot = 0, *save = 0; double every = 0; int nshot = 1; double t = 5; struct { double at; char *s; } key[64]; int nk = 0; struct { double at; int x, y, st; } pt[64]; int np = 0; struct { double at; int c, a, b; } mu[32]; int nm = 0; struct { double at, len; int b, st; } hk[32]; int nh = 0; memset(hk, 0, sizeof hk); memset(pt, 0, sizeof pt);
+    const char *vdump = 0, *load = 0, *keep = 0, *shot = 0, *save = 0; double every = 0; int nshot = 1; double t = 5; struct { double at; char *s; } key[64]; int nk = 0; struct { double at; int x, y, st; } pt[64]; int np = 0; struct { double at; int c, a, b; } mu[32]; int nm = 0; struct { double at, len; int b, st; } hk[32]; int nh = 0; struct { double at; char *s; } gp[32]; int ng = 0; memset(hk, 0, sizeof hk); memset(pt, 0, sizeof pt);
     for (int i = 2; i < ac; i++) {
         if (!strcmp(av[i], "-t")) t = atof(av[++i]); else if (!strcmp(av[i], "-v")) log_mmio = 1; else if (!strcmp(av[i], "-x")) sh4_trace_exc++;
         else if (!strcmp(av[i], "-k")) { char *q = strchr(av[++i], ':'); key[nk].at = atof(av[i]); key[nk++].s = q + 1; }
@@ -37,6 +37,7 @@ int main(int ac, char **av) {
         else if (!strcmp(av[i], "-p")) { if (np < 64 && sscanf(av[++i], "%lf:%d,%d", &pt[np].at, &pt[np].x, &pt[np].y) == 3) np++; }   /* tap for 0.15 s */
         else if (!strcmp(av[i], "-K")) { if (nh < 32 && (hk[nh].len = 0.4, sscanf(av[++i], "%lf:%d:%lf", &hk[nh].at, &hk[nh].b, &hk[nh].len) >= 2)) nh++; }   /* front key: time:number[:seconds held] */
         else if (!strcmp(av[i], "-u")) { double w; int c, a, b; if (nm < 32 && sscanf(av[++i], "%lf:%x,%x,%x", &w, &c, &a, &b) == 4) { mu[nm].at = w; mu[nm].c = c; mu[nm].a = a; mu[nm++].b = b; } }   /* frame from the microcomputer */
+        else if (!strcmp(av[i], "-g")) { char *s = av[++i], *c = strchr(s, ':'); if (ng < 32) { gp[ng].at = c ? atof(s) : 0; gp[ng].s = c ? c + 1 : s; if (!gps_check(gp[ng].s)) { fprintf(stderr, "bad position %s\n", s); return 1; } ng++; } }   /* [time:]lat,lon[,heading] or off */
         else if (!strcmp(av[i], "-i")) alt_level = atoi(av[++i]);   /* alternator signal */
         else if (!strcmp(av[i], "-T")) tf_load(av[++i]);
         else if (!strcmp(av[i], "-V")) vdump = av[++i];
@@ -47,12 +48,14 @@ int main(int ac, char **av) {
     if (ac < 2 || !mach_init(av[1])) { fprintf(stderr, "usage: mts250 flash.bin [-t s] [-v] [-x] [-k s:text]\n"); return 1; }
     uart_out = out; clock_t c0 = clock(), pc0 = c0; int prog = getenv("PROG") != 0; int k = 0;
     if (load && !mach_load(load)) { fprintf(stderr, "cannot load snapshot %s\n", load); return 1; }
+    for (int i = 0; i < ng; i++) if (gp[i].at <= 0) { gps_parse(gp[i].s); gp[i].at = -1; }
     u64 end = (u64)(t * SEC), q = cpu.icount; if (every > 0) while (nshot * every * SEC <= q) nshot++;   /* -t and -k are times since power-on, also after -l */
     while (cpu.icount < end) {
         q += SEC / 100; mach_run(q < end ? q : end); if (cpu.halted) break; if (every > 0 && cpu.icount >= (u64)(nshot * every * SEC)) { char b[300]; snprintf(b, 300, "%s%03d.bmp", shot, nshot++); coral_shot(b); } if (prog && clock() - pc0 > CLOCKS_PER_SEC * 2) { pc0 = clock(); fprintf(stderr, "[%.2f s emu, %.1f host, pc=%08x pr=%08x sr=%08x asid=%x exc=%llu tlb=%llu irq=%llu evt=%x loop=%llu mmio=%llu]\n", (double)cpu.icount / SEC, (double)(pc0 - c0) / CLOCKS_PER_SEC, cpu.pc, cpu.pr, cpu.sr, cpu.pteh & 255, cpu.n_exc, cpu.n_tlb, cpu.n_irq, cpu.irq_evt, n_loop, n_mmio); }
         for (int i = 0; i < np; i++) { double w = (double)cpu.icount / SEC; if (!pt[i].st && w >= pt[i].at) { pt[i].st = 1; tap(1, pt[i].x, pt[i].y); } else if (pt[i].st == 1 && w >= pt[i].at + 0.3) { pt[i].st = 2; tap(0, 0, 0); } }
         for (int i = 0; i < nh; i++) { double w = (double)cpu.icount / SEC; if (!hk[i].st && w >= hk[i].at) { hk[i].st = 1; key_set(hk[i].b, 1); } else if (hk[i].st == 1 && w >= hk[i].at + hk[i].len) { hk[i].st = 2; key_set(hk[i].b, 0); } }
         for (int i = 0; i < nm; i++) if (mu[i].at >= 0 && cpu.icount >= (u64)(mu[i].at * SEC)) { mcu_send(mu[i].c, mu[i].a, mu[i].b, 0); mu[i].at = -1; }
+        for (int i = 0; i < ng; i++) if (gp[i].at > 0 && cpu.icount >= (u64)(gp[i].at * SEC)) { gps_parse(gp[i].s); gp[i].at = -1; }
         while (k < nk && cpu.icount >= (u64)(key[k].at * SEC)) { char b[512]; int n = 0; for (char *s = key[k].s; *s && n < 510; s++) { if (*s == '\\' && s[1] == 'n') { b[n++] = '\r'; s++; } else b[n++] = *s; } mach_key(1, b, n); k++; }
     }
     double s = (double)(clock() - c0) / CLOCKS_PER_SEC;
