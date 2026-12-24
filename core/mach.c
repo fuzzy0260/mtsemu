@@ -245,6 +245,7 @@ u8 *mach_ptr(u32 pa, int write) {
 }
 static u32 wdt[2];
 extern u64 n_mmio;
+int alt_level = 1;                 /* alternator input, port 0xfe400048 bit 1 */
 u32 mach_rd(u32 a, int size) {
     n_mmio++;
     if (a < FLASH_SIZE) return flash_rd(a, size);
@@ -264,6 +265,7 @@ u32 mach_rd(u32 a, int size) {
     }
     { u32 dv; if (dev_rd(a, size, &dv)) return dv; }
     { int u = xu_find(a); if (u >= 0) return xu_rd(u, a & 0xff); }
+    if (a == 0xfe400048u) return (st_rd(a, size) & ~2u) | (alt_level ? 2 : 0);
     return st_rd(a, size);
 }
 void mach_wr(u32 a, int size, u32 v) {
@@ -321,3 +323,9 @@ static void snap_all(void (*f)(void *, size_t)) {
 }
 int mach_save(const char *path) { snf = fopen(path, "wb"); if (!snf) return 0; snbad = 0; snap_all(sn_w); if (fclose(snf)) snbad = 1; return !snbad; }
 int mach_load(const char *path) { snf = fopen(path, "rb"); if (!snf) return 0; snbad = 0; snap_all(sn_r); if (fgetc(snf) != EOF) snbad = 1; fclose(snf); sh4_flush(&cpu); cpu.ihost = 0; cpu.ipage = 1; irq_update(); return !snbad; }
+/* power cycle: mach_mark() keeps a copy of the state right after mach_init, mach_cold() goes back to it. Flash keeps its contents. */
+static struct { void *p; size_t n; } mk[256]; static int mkn, mki;
+static void mk_w(void *p, size_t n) { if (mkn < 256) { mk[mkn].n = n; mk[mkn].p = n < 0x1000000 ? malloc(n) : 0; if (mk[mkn].p) memcpy(mk[mkn].p, p, n); mkn++; } }
+static void mk_r(void *p, size_t n) { if (mki < mkn) { if (mk[mki].p) memcpy(p, mk[mki].p, n); else if (p != flash) memset(p, 0, n); mki++; } }
+void mach_mark(void) { mkn = 0; snap_all(mk_w); }
+void mach_cold(void) { mki = 0; snap_all(mk_r); sh4_flush(&cpu); cpu.ihost = 0; cpu.ipage = 1; irq_update(); }

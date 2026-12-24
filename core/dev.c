@@ -12,7 +12,10 @@ int log_dev; void (*audio_out)(const int16_t *, int);
 static FILE *cf; static u32 cf_sec;
 static struct { u8 feat, cnt, s, cl, ch, dh, st, er, ctl; u8 buf[512]; int pos, left, wr, irq; u32 lba; } hd;
 static struct ovl { u32 lba; struct ovl *next; u8 d[512]; } *ovl[1024];
-int card_open(const char *p) { cf = fopen(p, "rb"); if (!cf) return 0; _fseeki64(cf, 0, SEEK_END); cf_sec = (u32)(_ftelli64(cf) / 512); hd.st = 0x50; hd.er = 1; hd.cnt = hd.s = 1; return 1; }
+int card_open(const char *p) {
+    if (cf) fclose(cf);
+    for (int i = 0; i < 1024; i++) while (ovl[i]) { struct ovl *o = ovl[i]; ovl[i] = o->next; free(o); }
+    cf = fopen(p, "rb"); if (!cf) return 0; _fseeki64(cf, 0, SEEK_END); cf_sec = (u32)(_ftelli64(cf) / 512); hd.st = 0x50; hd.er = 1; hd.cnt = hd.s = 1; return 1; }
 static struct ovl *ovl_find(u32 l) { for (struct ovl *o = ovl[l & 1023]; o; o = o->next) if (o->lba == l) return o; return 0; }
 static void sec_rd(u32 l, u8 *b) { struct ovl *o = ovl_find(l); if (o) { memcpy(b, o->d, 512); return; } memset(b, 0, 512); if (l < cf_sec) { _fseeki64(cf, (long long)l * 512, SEEK_SET); (void)!fread(b, 1, 512, cf); } }
 static void sec_wr(u32 l, const u8 *b) { struct ovl *o = ovl_find(l); if (!o) { o = malloc(sizeof *o); o->lba = l; o->next = ovl[l & 1023]; ovl[l & 1023] = o; } memcpy(o->d, b, 512); }
@@ -73,7 +76,7 @@ static u32 dma_rate(void) { u32 r = (ac[0x2a / 2] & 1) ? ac[0x2c / 2] : 48000; r
 static u8 *ramp(u32 a) { a &= 0x1fffffff; return a >= RAM_BASE && a < RAM_BASE + RAM_SIZE ? ram + (a - RAM_BASE) : 0; }
 static void audio_tick(void) {
     for (int c = 0; c < 2; c++) {
-        if (!(da[c].acr & 1)) { da[c].t = NOW; continue; }
+        if ((da[c].acr & 3) != 1) { da[c].t = NOW; continue; }
         u32 rate = dma_rate(); u64 fr = (NOW - da[c].t) * rate / SEC; if (!fr) continue; da[c].t += fr * SEC / rate;
         u32 tot = da[c].tcr & 0xffffff; if (!tot) continue;                    /* bytes */
         while (fr) {
@@ -170,7 +173,8 @@ int dev_wr(u32 a, int size, u32 v) {
     if ((a & 0xffffff00u) == 0xfe3c0000u) {
         u32 o = a & 0xff; if (0) LOG("[dmabrg wr %02x <- %x]\n", o, v); audio_tick();
         if (!o) { dcr = (v & 0xff00ffffu) | (dcr & v & 0x00ff0000u); dma_irq(); }
-        else if (o >= 0x40 && o < 0x80) { int c = (o >> 5) - 2; if ((o & 31) == 0x10 && (v & 1) && !(da[c].acr & 1)) { da[c].tcnt = da[c].tcr & 0xffffff; da[c].t = NOW; da[c].half = 0; } if ((o & 31) < 0x14) ((u32 *)&da[c])[(o & 31) >> 2] = v; }
+        else if (o >= 0x40 && o < 0x80) { int c = (o >> 5) - 2; if ((o & 31) == 0x10 && (v & 2)) v &= ~3u;   /* bit 1: stop the transfer; a later start reloads the count */
+            if ((o & 31) == 0x10 && (v & 1) && (da[c].acr & 3) != 1) { da[c].tcnt = da[c].tcr & 0xffffff; da[c].t = NOW; da[c].half = 0; } if ((o & 31) < 0x14) ((u32 *)&da[c])[(o & 31) >> 2] = v; }
         return 1; }
     return 0;
 }
@@ -179,3 +183,4 @@ void dev_tick(void) { audio_tick(); coral_tick(); tp_tick(); ic_tick(); mcu_tick
 u64 dev_next(void) { u64 n = coral_next(); if (((da[0].acr | da[1].acr) & 1) && NOW + A_STEP < n) n = NOW + A_STEP; if (tp.down && tp.t + SEC / 100 < n) n = tp.t + SEC / 100; if (ic_st && ic_st != 3 && ic_t < n) n = ic_t; if (mc_h != mc_e && mc_q[mc_h & 15].t < n) n = mc_q[mc_h & 15].t; return n; }
 #define S(x) f(&x, sizeof x)
 void dev_snap(void (*f)(void *, size_t)) { S(hd); S(ac); S(hac_cr); S(hac_ar); S(hac_dr); S(hac_tier); S(hac_rier); S(hac_acr); S(hac_rsr); S(dcr); S(da); S(tp); S(ic); S(ic_t); S(ic_st); S(im); S(im_ptr); S(im_first); S(mc_b); S(mc_n); S(mc_q); S(mc_h); S(mc_e); S(keys_up); }
+int audio_rate(void) { return (int)dma_rate(); }

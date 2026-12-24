@@ -548,7 +548,7 @@ static void run_slice(SH4 *c) {
 void sh4_run(SH4 *c, int n) {
     static int once; if (!once) { init_dec(); dec[0] = I_NOP; /* the .init sections of the firmware are padded with 0000 and run through it */ once = 1; }
     u64 end = c->icount + n;
-    while (c->icount < end && !c->halted) {
+    while (c->icount < end && !c->halted && !c->idle) {          /* idle: mach_run skips to the next event */
         if (c->irq_level && !(c->sr & SR_BL) && (u32)c->irq_level > ((c->sr >> 4) & 15)) {
             c->sleeping = 0; c->intevt = c->irq_evt; c->n_irq++; enter(c, 0, 0x600, c->pc);
         } else if (c->sleeping) { if (c->irq_level) c->sleeping = 0; else return; }

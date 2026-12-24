@@ -9,6 +9,7 @@ u64 dev_next(void);                            /* next time dev_tick must run, i
 int card_open(const char *path);               /* CompactFlash image, opened read-only; writes stay in memory */
 void touch_set(int down, int x, int y);        /* raw 12-bit panel coordinates */
 extern void (*audio_out)(const int16_t *lr, int frames);
+int audio_rate(void);                          /* sample rate of audio_out */
 extern int log_dev;
 void ext_irq(int n, int on);
 void irq_set(int evt, int on);
