@@ -1,0 +1,18 @@
+#ifndef DEV_H
+#define DEV_H
+#include "mach.h"
+int dev_rd(u32 a, int size, u32 *v);          /* 1 when the address belongs to a device in dev.c */
+int dev_wr(u32 a, int size, u32 v);
+void dev_tick(void);
+void dev_snap(void (*f)(void *, size_t));
+u64 dev_next(void);                            /* next time dev_tick must run, in instructions */
+int card_open(const char *path);               /* CompactFlash image, opened read-only; writes stay in memory */
+void touch_set(int down, int x, int y);        /* raw 12-bit panel coordinates */
+extern void (*audio_out)(const int16_t *lr, int frames);
+extern int log_dev;
+void ext_irq(int n, int on);
+void irq_set(int evt, int on);
+void mcu_rx(u8 v);
+void mcu_send(int cmd, int a, int b, double after);
+void key_set(int bit, int down);
+#endif

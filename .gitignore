@@ -1,0 +1,21 @@
+# LG firmware, map data and anything extracted from them: not ours to distribute
+firmware/*
+!firmware/README.md
+*.bin
+*.aip
+*.img
+
+# flash copies, snapshots, recordings
+run/
+*.snap
+*.vram
+*.wav
+
+# pictures of the firmware's screens
+shots/
+
+# generated output
+build/
+*.log
+__pycache__/
+*.pyc

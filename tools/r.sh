@@ -1,0 +1,3 @@
+#!/bin/sh
+# run the emulator with a host time limit:  r.sh <limit s> args...
+L=$1; shift; cd "$(dirname "$0")/.."; exec timeout $L ./core/build/mts250.exe ${FW:-firmware/mts250a/250a/MTS250A_MOF_56MB.bin} "$@"
