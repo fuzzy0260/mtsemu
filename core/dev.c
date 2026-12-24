@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <math.h>
 #define NOW sh4_now(&cpu)
 int log_dev; void (*audio_out)(const int16_t *, int);
 #define LOG(...) do { if (log_dev) { log_dev--; fprintf(stderr, __VA_ARGS__); } } while (0)
@@ -184,12 +185,12 @@ int dev_wr(u32 a, int size, u32 v) {
 int mach_listening(int p);
 struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
 static u64 gps_t; static char gps_c[64]; static int gps_n;
-static int gps_read(const char *s, struct Gps *g) {
-    double a, o, h = 0; char c; if (!strcmp(s, "off")) { g->on = 0; return 1; }
-    int n = sscanf(s, " %lf%*[ ,]%lf%*[ ,]%lf %c", &a, &o, &h, &c); if (n != 2 && n != 3) return 0;
-    if (n == 2) { int e = 0; sscanf(s, " %*lf%*[ ,]%*lf%*[ ,]%n", &e); if (!e) sscanf(s, " %*lf%*[ ,]%*lf%n", &e); if (s[e]) return 0; }
-    if (!(a > 30 && a < 40 && o > 120 && o < 140 && h >= 0 && h <= 360)) return 0;      /* tg_position drops anything else */
-    g->lat = a; g->lon = o; g->head = h; g->on = 1; return 1;
+static int gps_read(const char *s, struct Gps *g) {                                 /* lat,lon[,heading[,km/h]] */
+    double v[4] = { 0 }; int n = 0; if (!strcmp(s, "off")) { g->on = 0; return 1; }
+    while (n < 4) { char *e; v[n] = strtod(s, &e); if (e == s) break; n++; s = e + strspn(e, " ,"); }
+    if (n < 2 || *s) return 0;
+    if (!(v[0] > 30 && v[0] < 40 && v[1] > 120 && v[1] < 140 && v[2] >= 0 && v[2] <= 360 && v[3] >= 0 && v[3] <= 200)) return 0;   /* tg_position drops places outside */
+    g->lat = v[0]; g->lon = v[1]; g->head = v[2]; g->kmh = v[3]; g->on = 1; return 1;
 }
 int gps_check(const char *s) { struct Gps g; return gps_read(s, &g); }
 int gps_parse(const char *s) { return gps_read(s, &gps); }
@@ -200,11 +201,12 @@ void gps_rx(u8 v) {
 }
 static void gps_tick(void) {
     if (gps_t > NOW + SEC) gps_t = 0; if (NOW < gps_t) return; gps_t = NOW - NOW % SEC + SEC; if (!mach_listening(2)) return;
+    if (gps.kmh > 0) { double m = gps.kmh / 3.6, h = gps.head * 0.017453292519943; gps.lat += m * cos(h) / 111000; gps.lon += m * sin(h) / (111320 * cos(gps.lat * 0.017453292519943)); }
     static time_t t0; static u64 n0; if (!t0 || NOW < n0) { t0 = time(0); n0 = NOW; } time_t t = t0 + 9 * 3600 + (time_t)((NOW - n0) / SEC); struct tm *u = gmtime(&t);
     char d[24], b[380]; snprintf(d, sizeof d, "%02d%02d%04d,%02d%02d%02d", u->tm_mday, u->tm_mon + 1, u->tm_year + 1900, u->tm_hour, u->tm_min, u->tm_sec); double la = gps.lat * 1e7, lo = gps.lon * 1e7;
     /* date as ddmmyyyy, time (Korean: the unit shows it unchanged), time quality, A/V, lat, N, lon, E, fix 3D, hdop, pdop, speed, heading, odometer, satellites seen/used, situation, antenna, verified, -, gyro sum, nominal, scale, pulses, speed scale, gyro ok, odometer ok, - */
-    snprintf(b, sizeof b, "$LGGDR,%s,%d,%c,%09.0f,N,%010.0f,E,%d,%03d,%03d,%04.0f,%04.0f,0,%02d,%02d,0000,1,1,000,204800,204800,001000,0,1000,Y,Y,0,", d, gps.on ? 2 : 1, gps.on ? 'A' : 'V', la, lo, gps.on ? 3 : 1, gps.on ? 10 : 99, gps.on ? 15 : 99, gps.kmh * 10, gps.head * 10, gps.on ? 8 : 0, gps.on ? 8 : 0); gps_line(b);
-    snprintf(b, sizeof b, "$LGGSV,%09.0f,N,%010.0f,E,%.0f,%.0f,%d,%s", la, lo, gps.kmh * 10, gps.head * 10, gps.on ? 8 : 0, gps.on ? "0245045120,0545060045,0744030200,1243055300,1542070010,2146040150,2541020240,2943035330," : ""); gps_line(b);
+    snprintf(b, sizeof b, "$LGGDR,%s,%d,%c,%09.0f,N,%010.0f,E,%d,%03d,%03d,%04.0f,%04.0f,0,%02d,%02d,0000,1,1,000,204800,204800,001000,0,1000,Y,Y,0,", d, gps.on ? 2 : 1, gps.on ? 'A' : 'V', la, lo, gps.on ? 3 : 1, gps.on ? 10 : 99, gps.on ? 15 : 99, gps.kmh / 0.36, gps.head * 10, gps.on ? 8 : 0, gps.on ? 8 : 0); gps_line(b);
+    snprintf(b, sizeof b, "$LGGSV,%09.0f,N,%010.0f,E,%.0f,%.0f,%d,%s", la, lo, gps.kmh / 0.36, gps.head * 10, gps.on ? 8 : 0, gps.on ? "0245045120,0545060045,0744030200,1243055300,1542070010,2146040150,2541020240,2943035330," : ""); gps_line(b);
 }
 u64 coral_now(void) { return NOW; } u64 coral_frame_len(void) { return SEC / 60; }
 void dev_tick(void) { audio_tick(); coral_tick(); tp_tick(); ic_tick(); mcu_tick(); gps_tick(); }

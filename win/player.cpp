@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <mmsystem.h>
 #include <atomic>
+#include <cmath>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -137,9 +138,11 @@ static DWORD WINAPI run(void *) {
             case 'c': mach_key(1, v.s.c_str(), (int)v.s.size()); break;
             case 'i': alt_level = v.a; break;
             case 'g': gps_parse(v.s.c_str()); break;
+            case 'd': gps.kmh = v.a == -999 ? 0 : min(max(gps.kmh + v.a, 0.0), 150.0); gps.head = fmod(gps.head + v.b + 360, 360); break;
             case 's': note(SAVING, "저장 중"); { bool ok = save_state(); note(RUNNING, ok ? "" : "상태를 저장하지 못했습니다"); } w0 = now(); v0 = cpu.icount; break;
             case 'p': for (int i = 0; i < 10; i++) { key_set(i, 0); kheld[i] = false; kup[i] = 0; } tdown = tup = 0; mach_cold(); card_open(map.string().c_str()); note(RUNNING, ""); w0 = now(); v0 = vm = cpu.icount; blank(); break;
         }
+        { Lock l; info.lat = gps.lat; info.lon = gps.lon; info.head = gps.head; info.kmh = gps.kmh; }
         if (end) break;
         double t = now(), due = (t - w0) - (double)(cpu.icount - v0) / SEC;
         if (due > 0.25) { w0 = t; v0 = cpu.icount; due = 0.01; }                    /* too slow to keep up: do not catch up */
@@ -158,7 +161,7 @@ static DWORD WINAPI run(void *) {
 
 /* ---- called by the window */
 static void post(Ev e) { { Lock l; evq.push_back(std::move(e)); } SetEvent(wake); }
-bool player_start(const std::wstring &r) { if (!ready) { InitializeCriticalSection(&mu); wake = CreateEventW(0, FALSE, FALSE, 0); ready = true; } root = r; info = { PREPARING, 0, 0, "" }; th = CreateThread(0, 0, run, 0, 0, 0); return th != 0; }
+bool player_start(const std::wstring &r) { if (!ready) { InitializeCriticalSection(&mu); wake = CreateEventW(0, FALSE, FALSE, 0); ready = true; } root = r; info = Info(); info.state = PREPARING; th = CreateThread(0, 0, run, 0, 0, 0); return th != 0; }
 void player_stop() { if (!th) return; { Lock l; quit = true; } SetEvent(wake); WaitForSingleObject(th, INFINITE); CloseHandle(th); th = 0; }
 void player_key(int k, bool d) { if (k >= 0 && k < 10) post({ 'k', k, d }); }
 void player_touch(bool d, int x, int y) { post({ 't', d, x < 0 ? 0 : x > 399 ? 399 : x, y < 0 ? 0 : y > 233 ? 233 : y }); }
@@ -166,6 +169,7 @@ void player_type(const std::string &s) { post({ 'c', 0, 0, 0, s }); }
 void player_power() { post({ 'p' }); }
 void player_ignition(bool on) { post({ 'i', on }); }
 void player_mute(bool on) { muted = on; }
+void player_drive(int k, int t) { post({ 'd', k, t }); }
 bool player_gps(const std::string &s) { if (!gps_check(s.c_str())) return false; post({ 'g', 0, 0, 0, s }); return true; }
 void player_save() { post({ 's' }); }
 Info player_info() { Lock l; return info; }

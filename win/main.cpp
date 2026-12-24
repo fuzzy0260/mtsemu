@@ -5,7 +5,7 @@
 #include <filesystem>
 #include <vector>
 namespace fs = std::filesystem;
-enum { M_POWER = 100, M_SAVE, M_IGN, M_SHOT, M_EXIT, M_X1, M_X15, M_X2, M_X3, M_MUTE, M_CON, M_SERVICE, M_CALIB, M_PIDIN, M_HELP, M_GPS, M_POS, M_POS0, C_OUT = 200, C_IN };
+enum { M_POWER = 100, M_SAVE, M_IGN, M_SHOT, M_EXIT, M_X1, M_X15, M_X2, M_X3, M_MUTE, M_CON, M_SERVICE, M_CALIB, M_PIDIN, M_HELP, M_GPS, M_POS, M_POS0, M_UP, M_DOWN, M_LEFT, M_RIGHT, M_STOP, C_OUT = 200, C_IN };
 struct Key { int id; RECT r; const wchar_t *name; int vk; };
 /* layout in screen pixels of the unit; the display is at 62,8 400x234 */
 static const int W = 474, H = 284, SX = 62, SY = 8, SW = 400, SH_ = 234;
@@ -40,7 +40,7 @@ static void size_to(double k) {
     for (int i = 0; i < 3; i++) { RECT o, c; GetWindowRect(wnd, &o); GetClientRect(wnd, &c); if (c.right == w && c.bottom == h) break; SetWindowPos(wnd, 0, 0, 0, o.right - o.left + w - c.right, o.bottom - o.top + h - c.bottom, SWP_NOMOVE | SWP_NOZORDER); }   /* again if the menu bar changed its height */
     HMENU u = GetMenu(wnd); for (int m = M_X1; m <= M_X3; m++) CheckMenuItem(u, m, k == (m == M_X1 ? 1 : m == M_X15 ? 1.5 : m == M_X2 ? 2 : 3) ? MF_CHECKED : 0);
 }
-static void title() { static std::wstring last; Info i = player_info(); std::wstring t = L"MTS-250A"; if (i.state == RUNNING) t += L" · 속도 " + std::to_wstring(i.speed) + L"%"; if (!ign) t += L" · 시동 꺼짐"; if (t != last) SetWindowTextW(wnd, (last = t).c_str()); }
+static void title() { static std::wstring last; Info i = player_info(); std::wstring t = L"MTS-250A"; if (i.state == RUNNING) t += L" · 에뮬 " + std::to_wstring(i.speed) + L"%"; if (!ign) t += L" · 시동 꺼짐"; if (i.kmh > 0) { static const wchar_t *const D[] = { L"북", L"북동", L"동", L"남동", L"남", L"남서", L"서", L"북서" }; t += L" · 주행 " + std::to_wstring((int)i.kmh) + L"km/h " + D[(int)((i.head + 22.5) / 45) % 8] + L" " + std::to_wstring((int)i.head) + L"°"; } if (t != last) SetWindowTextW(wnd, (last = t).c_str()); }
 static bool to_unit(LPARAM l, int *x, int *y) { View v = view(); *x = (int)floor((GET_X_LPARAM(l) - v.x) / v.k) - SX; *y = (int)floor((GET_Y_LPARAM(l) - v.y) / v.k) - SY; return *x >= 0 && *x < SW && *y >= 0 && *y < SH_; }
 static void release() { if (held >= 0) player_key(held, false); if (touching) player_touch(false, 0, 0); held = -1; touching = false; InvalidateRect(wnd, 0, FALSE); }
 static void shot() {
@@ -80,8 +80,10 @@ static LRESULT CALLBACK con_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
 }
 
 /* ---- position: remembered in run\gps.txt as "lat,lon[,heading]", with "off" on a second line when there is no reception */
-static const wchar_t *const POS0 = L"37.4645265, 127.0427813"; static std::wstring pos = POS0; static bool gps_on = true; static HWND pd, pe; static HFONT pf;
+static const wchar_t *const POS0 = L"37.4645265, 127.0427813"; static std::wstring pos = POS0; static bool gps_on = true, moved; static HWND pd, pe; static HFONT pf;
 static std::string narrow(const std::wstring &w) { std::string s; for (wchar_t c : w) s += c < 128 ? (char)c : '?'; return s; }
+static void drive(int k, int t) { player_drive(k, t); moved = true; }
+static void pos_sync() { if (!moved) return; Info i = player_info(); wchar_t b[80]; swprintf(b, 80, L"%.7f, %.7f, %.0f", i.lat, i.lon, i.head); pos = b; moved = false; }   /* after driving, the place reached becomes the set position */
 static void gps_apply(bool store) {
     player_gps(narrow(pos)); if (!gps_on) player_gps("off"); CheckMenuItem(GetMenu(wnd), M_GPS, gps_on ? MF_CHECKED : 0);
     if (store) if (FILE *f = _wfopen((root / L"run/gps.txt").c_str(), L"w")) { fprintf(f, "%s\n%s", narrow(pos).c_str(), gps_on ? "" : "off\n"); fclose(f); }
@@ -96,12 +98,12 @@ static LRESULT CALLBACK pos_proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     if (m == WM_COMMAND && LOWORD(w) == IDOK) {
         wchar_t t[200]; GetWindowTextW(pe, t, 200); std::string s = narrow(t);
         if (s == "off" || !player_gps(s)) { MessageBoxW(h, L"위도와 경도를 쉼표로 나누어 넣어 주세요.\n예: 37.5665, 126.9780\n\n기기가 위도 30~40, 경도 120~140 밖의 위치는 받지 않습니다.", L"위치 입력", MB_ICONWARNING); SetFocus(pe); return 0; }
-        pos = t; gps_on = true; gps_apply(true); pos_close(); return 0; }
+        pos = t; moved = false; gps_on = true; gps_apply(true); pos_close(); return 0; }
     if (m == WM_CTLCOLORSTATIC) { SetBkMode((HDC)w, TRANSPARENT); return (LRESULT)GetSysColorBrush(COLOR_BTNFACE); }
     return DefWindowProcW(h, m, w, l);
 }
 static void pos_open() {
-    if (pd) { SetForegroundWindow(pd); return; }
+    if (pd) { SetForegroundWindow(pd); return; } if (player_info().state != RUNNING) return; pos_sync(); player_drive(-999, 0);
     int d = GetDpiForWindow(wnd); auto z = [d](int v) { return MulDiv(v, d, 96); }; RECT r = { 0, 0, z(340), z(136) }, o; AdjustWindowRectExForDpi(&r, WS_POPUP | WS_CAPTION | WS_SYSMENU, FALSE, 0, d); GetWindowRect(wnd, &o);
     pd = CreateWindowW(L"mtsemu-position", L"위치 입력", WS_POPUP | WS_CAPTION | WS_SYSMENU, o.left + z(40), o.top + z(80), r.right - r.left, r.bottom - r.top, wnd, 0, 0, 0); if (pf) DeleteObject(pf); pf = CreateFontW(-z(12), 0, 0, 0, 0, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Malgun Gothic");
     HWND c[4] = { CreateWindowW(L"STATIC", L"위도, 경도 (예: 37.5665, 126.9780)", WS_CHILD | WS_VISIBLE, z(14), z(14), z(316), z(20), pd, 0, 0, 0),
@@ -122,7 +124,8 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
     case WM_MOUSEMOVE: if (touching) { to_unit(l, &x, &y); player_touch(true, x, y); } return 0;
     case WM_LBUTTONUP: release(); ReleaseCapture(); return 0;
     case WM_CAPTURECHANGED: if (held >= 0 || touching) release(); return 0;
-    case WM_KEYDOWN: if (!(l & 0x40000000)) for (auto &k : keys) if (k.vk == (int)w && vkheld < 0) { vkheld = k.id; player_key(vkheld, true); InvalidateRect(h, 0, FALSE); } if (w == VK_F12) open_con(); return 0;
+    case WM_KEYDOWN: if (!(l & 0x40000000)) for (auto &k : keys) if (k.vk == (int)w && vkheld < 0) { vkheld = k.id; player_key(vkheld, true); InvalidateRect(h, 0, FALSE); } if (w == VK_F12) open_con();
+        if (w == VK_UP) drive(10, 0); else if (w == VK_DOWN) drive(-10, 0); else if (w == VK_LEFT) drive(0, -5); else if (w == VK_RIGHT) drive(0, 5); else if (w == VK_SPACE) drive(-999, 0); return 0;
     case WM_KEYUP: for (auto &k : keys) if (k.vk == (int)w && vkheld == k.id) { player_key(vkheld, false); vkheld = -1; InvalidateRect(h, 0, FALSE); } return 0;
     case WM_KILLFOCUS: if (vkheld >= 0) { player_key(vkheld, false); vkheld = -1; InvalidateRect(h, 0, FALSE); } return 0;
     case WM_SIZE: InvalidateRect(h, 0, FALSE); return 0;
@@ -133,9 +136,10 @@ static LRESULT CALLBACK proc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case M_IGN: ign = !ign; player_ignition(ign); CheckMenuItem(u, M_IGN, ign ? MF_CHECKED : 0); break; case M_MUTE: mute = !mute; player_mute(mute); CheckMenuItem(u, M_MUTE, mute ? MF_CHECKED : 0); break;
         case M_X1: size_to(1); break; case M_X15: size_to(1.5); break; case M_X2: size_to(2); break; case M_X3: size_to(3); break;
         case M_CON: open_con(); break; case M_SERVICE: player_type("/tg/bin/vulcan &\r"); break; case M_CALIB: player_type("calib_tg\r"); break; case M_PIDIN: open_con(); player_type("pidin ar\r"); break;
-        case M_POS: pos_open(); break; case M_POS0: pos = POS0; gps_on = true; gps_apply(true); break; case M_GPS: gps_on = !gps_on; gps_apply(true); break;
-        case M_HELP: MessageBoxW(h, L"화면: 마우스로 누르면 터치입니다.\n앞면 버튼: 마우스로 누르거나 숫자 키를 씁니다. 길게 누르기도 됩니다.\n  1 FM/AM   2 DISC   9 DMB   − + 축척\n  6 NAVI   5 PHONE   4 MOZEN   7 INTERNET   8 INFO\n위치: 위치 메뉴에서 위도와 경도를 넣으면 GPS가 그곳을 알려 줍니다.\n콘솔: F12. 기기 안의 QNX 셸에 명령을 입력합니다.\n\n창을 닫으면 상태가 저장되고, 다음에 이어서 시작합니다.", L"사용 방법", MB_ICONINFORMATION); break; } return 0; }
-    case WM_CLOSE: KillTimer(h, 1); SetWindowTextW(h, L"MTS-250A · 저장 중"); EnableWindow(h, FALSE); player_stop(); DestroyWindow(h); return 0;
+        case M_POS: pos_open(); break; case M_POS0: pos = POS0; moved = false; gps_on = true; gps_apply(true); break; case M_GPS: pos_sync(); gps_on = !gps_on; gps_apply(true); break;
+        case M_UP: drive(10, 0); break; case M_DOWN: drive(-10, 0); break; case M_LEFT: drive(0, -5); break; case M_RIGHT: drive(0, 5); break; case M_STOP: drive(-999, 0); break;
+        case M_HELP: MessageBoxW(h, L"화면: 마우스로 누르면 터치입니다.\n앞면 버튼: 마우스로 누르거나 숫자 키를 씁니다. 길게 누르기도 됩니다.\n  1 FM/AM   2 DISC   9 DMB   − + 축척\n  6 NAVI   5 PHONE   4 MOZEN   7 INTERNET   8 INFO\n위치: 위치 메뉴에서 위도와 경도를 넣으면 GPS가 그곳을 알려 줍니다.\n운전: ↑ ↓ 속도, ← → 방향, 스페이스 멈춤. 길안내를 시작하고 달리면 안내가 나옵니다.\n콘솔: F12. 기기 안의 QNX 셸에 명령을 입력합니다.\n\n창을 닫으면 상태가 저장되고, 다음에 이어서 시작합니다.", L"사용 방법", MB_ICONINFORMATION); break; } return 0; }
+    case WM_CLOSE: KillTimer(h, 1); SetWindowTextW(h, L"MTS-250A · 저장 중"); EnableWindow(h, FALSE); if (moved) { pos_sync(); player_drive(-999, 0); gps_apply(true); } player_stop(); DestroyWindow(h); return 0;
     case WM_ENDSESSION: if (w) player_stop(); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
@@ -148,7 +152,7 @@ int WINAPI wWinMain(HINSTANCE in, HINSTANCE, LPWSTR, int) {
     if (!found) { MessageBoxW(0, L"펌웨어를 찾을 수 없습니다.\n\nmtsemu.exe가 있는 폴더나 그 위 폴더에 firmware\\mts250a 폴더를 두고, 그 안에 MTS-250A 업데이트 자료를 넣어 주세요.\n필요한 파일: 250a\\MTS250A_MOF_56MB.bin, 250a\\cfc_250a_181116.bin", L"MTS-250A", MB_ICONWARNING); return 1; }
     WNDCLASSW c = {}; c.hInstance = in; c.hCursor = LoadCursor(0, IDC_ARROW); c.hIcon = LoadIcon(0, IDI_APPLICATION); c.lpfnWndProc = proc; c.lpszClassName = L"mtsemu"; RegisterClassW(&c); c.lpfnWndProc = con_proc; c.lpszClassName = L"mtsemu-console"; RegisterClassW(&c); c.lpfnWndProc = pos_proc; c.lpszClassName = L"mtsemu-position"; c.hbrBackground = GetSysColorBrush(COLOR_BTNFACE); RegisterClassW(&c);
     HMENU mb = CreateMenu(), a = CreatePopupMenu(), b = CreatePopupMenu(), d = CreatePopupMenu(), z = CreatePopupMenu(), g = CreatePopupMenu();
-    AppendMenuW(g, 0, M_POS, L"위치 입력..."); AppendMenuW(g, 0, M_POS0, L"기본 위치 (양재동)"); AppendMenuW(g, MF_SEPARATOR, 0, 0); AppendMenuW(g, MF_CHECKED, M_GPS, L"GPS 수신");
+    AppendMenuW(g, 0, M_POS, L"위치 입력..."); AppendMenuW(g, 0, M_POS0, L"기본 위치 (양재동)"); AppendMenuW(g, MF_SEPARATOR, 0, 0); AppendMenuW(g, 0, M_UP, L"속도 올리기\t↑"); AppendMenuW(g, 0, M_DOWN, L"속도 내리기\t↓"); AppendMenuW(g, 0, M_LEFT, L"왼쪽으로\t←"); AppendMenuW(g, 0, M_RIGHT, L"오른쪽으로\t→"); AppendMenuW(g, 0, M_STOP, L"멈추기\t스페이스"); AppendMenuW(g, MF_SEPARATOR, 0, 0); AppendMenuW(g, MF_CHECKED, M_GPS, L"GPS 수신");
     AppendMenuW(a, 0, M_POWER, L"전원 다시 켜기..."); AppendMenuW(a, 0, M_SAVE, L"지금 상태 저장"); AppendMenuW(a, MF_CHECKED, M_IGN, L"시동 켜짐"); AppendMenuW(a, 0, M_MUTE, L"소리 끄기"); AppendMenuW(a, 0, M_SHOT, L"화면을 그림으로 저장"); AppendMenuW(a, MF_SEPARATOR, 0, 0); AppendMenuW(a, 0, M_EXIT, L"끝내기");
     AppendMenuW(b, 0, M_X1, L"1:1 (픽셀 그대로)"); AppendMenuW(b, 0, M_X15, L"1.5배"); AppendMenuW(b, 0, M_X2, L"2배"); AppendMenuW(b, 0, M_X3, L"3배");
     AppendMenuW(d, 0, M_CON, L"QNX 콘솔\tF12"); AppendMenuW(d, 0, M_SERVICE, L"서비스 모드 열기"); AppendMenuW(d, 0, M_CALIB, L"터치 보정 열기"); AppendMenuW(d, 0, M_PIDIN, L"프로세스 목록"); AppendMenuW(z, 0, M_HELP, L"사용 방법");
