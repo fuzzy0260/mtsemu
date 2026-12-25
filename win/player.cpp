@@ -1,19 +1,15 @@
 #include "player.h"
-#include "card.h"
+#include "session.h"
 #include <windows.h>
 #include <mmsystem.h>
 #include <atomic>
-#include <cmath>
 #include <deque>
 #include <filesystem>
-#include <fstream>
-#include <sstream>
 #include <vector>
 extern "C" {
 #include "mach.h"
 #include "dev.h"
 #include "coral.h"
-void mach_exc(SH4 *, u32, u32) {}
 }
 namespace fs = std::filesystem;
 static CRITICAL_SECTION mu; static HANDLE th, wake; static fs::path root; static bool quit, ready;
@@ -61,102 +57,49 @@ static void sound(const int16_t *p, int n) {
     wr = w;
 }
 
-/* ---- serial ports: 0 microcomputer, 1 console, 2 GPS receiver */
-static std::string plog; static bool prep;                                      /* console output while preparing */
-static void uart(int port, u8 ch) { if (port == 0) mcu_rx(ch); else if (port == 2) gps_rx(ch); else if (port == 1 && ch) { if (prep) plog += (char)ch; Lock l; if (con.size() < 1 << 20) con += (char)ch; } }
+/* ---- what the window reads */
 static void note(State s, const char *t) { Lock l; info.state = s; info.note = t; }
-static double emu() { return (double)cpu.icount / SEC; }
 static void show() { static uint32_t b[1024 * 768]; int w, h; if (!coral_frame(b, &w, &h)) return; Lock l; if (w != pw || h != ph || memcmp(pix, b, (size_t)w * h * 4)) { memcpy(pix, b, (size_t)w * h * 4); pw = w; ph = h; pser++; } }
 static void blank() { Lock l; memset(pix, 0, sizeof pix); pw = 400; ph = 234; pser++; }
-static bool ending() { Lock l; return quit; }
+static Session S;                                   /* the shared emulator session (core/session.cpp) */
 
-/* ---- files */
-static fs::path P(const char *s) { return root / s; }
-static std::string slurp(const fs::path &p) { std::ifstream f(p, std::ios::binary); std::stringstream s; s << f.rdbuf(); return s.str(); }
-static bool dump(const fs::path &p, const void *d, size_t n) { fs::path t = p; t += ".tmp"; { std::ofstream f(t, std::ios::binary); f.write((const char *)d, n); if (!f.flush()) return false; } std::error_code e; fs::rename(t, p, e); return !e; }
-static bool save_state() {
-    fs::path t = P("run/window.snap.tmp"), p = P("run/window.snap"); std::error_code e;
-    if (!mach_save(t.string().c_str())) { fs::remove(t, e); return false; }
-    fs::rename(t, p, e); return !e;
-}
-
-/* ---- first start: format and fill the writable partitions with the firmware's own tools, like tools/provision.sh */
-struct Step { double at; const char *s; };
-static bool script(double end, const Step *st, int n, double base, double part) {
-    int k = 0; while (emu() < end) {
-        if (ending()) return false;
-        mach_run(cpu.icount + SEC / 100); if (cpu.halted) return false;
-        while (k < n && emu() >= st[k].at) { mach_key(1, st[k].s, (int)strlen(st[k].s)); k++; }
-        Lock l; info.speed = (int)(base + part * emu() / end);
-    }
-    return true;
-}
-static void add_dir(Node &n, const fs::path &p) { n.dir = true; for (auto &e : fs::directory_iterator(p)) { Node &c = n.sub[e.path().filename().string()]; if (e.is_directory()) add_dir(c, e.path()); else c.data = slurp(e.path()); } }
-static bool prepare(const fs::path &flash_out) {
-    fs::path F = P("firmware/mts250a"); Node top; top.dir = true; Node &d = top.sub["data"]; d.dir = true;
-    auto put = [&](std::initializer_list<const char *> path, std::string v) { Node *q = &d; for (auto s : path) { q->dir = true; q = &q->sub[s]; } q->data = std::move(v); };
-    put({ "etc", "system", "trap", "calib.localhost" }, "0x0:399x233:57 3938 3971 247 0\n");
-    put({ "hercules", "aip", "adt.aip" }, slurp(F / "module/adt.aip")); put({ "hercules", "aip", "cmr.aip" }, slurp(F / "module/cmr.aip"));
-    put({ "hermes", "setup.ini" }, slurp(F / "250a/mof_conf/setup.ini")); put({ "LCD", "lcd.ini" }, slurp(F / "module/mof/lcd.ini"));
-    add_dir(d.sub["mof"], F / "250a/mof_conf/mof"); if (!d.sub["mof"].sub.count("log")) d.sub["mof"].sub["log"];
-    std::string img = Card().build(top); if (!dump(P("run/prov.img"), img.data(), img.size())) return false;
-    static const Step a[] = { { 1.2, "flashctl -p/dev/fs0p2 -l4M -efmv -n/var/backup\r" } };
-    static const Step b[] = { { 1.1, "flashctl -p/dev/fs0p3 -efmv -n/var/data\r" }, { 2.4, "devb-eide eide ioport=0x10800000:0x10c00030,stride=4,irq=10,udma=6 blk &\r" },
-        { 4.0, "cd /var/data; mkdir -p hercules/poi hercules/center_data hercules/env apollon kronos notos nymph typhon vulcan gaia/data gaia/picture\r" },
-        { 4.4, "mkdir -p etc/system/config pegasus/.ph/picture pegasus/.ph/voyager pegasus/.ph/vserver\r" },
-        { 4.8, "mount -t dos /dev/hd0t11 /fs; cp -R /tg/backup/etc /tg/backup/gaia /tg/backup/typhon /tg/backup/vulcan .\r" },
-        { 6.0, "cp -Rv /fs/data/. /var/data/; mkdir -p /var/backup/hercules/poi; cp -R /fs/data/. /var/backup/; echo COPY DONE\r" } };
-    if (!script(4.5, a, 1, 0, 30)) return false;
-    mach_cold(); if (!card_open(P("run/prov.img").string().c_str())) return false;
-    plog.clear();
-    if (!script(12, b, 6, 30, 70)) return false;
-    if (plog.find("\nCOPY DONE") == std::string::npos) return false;
-    return dump(flash_out, flash, FLASH_SIZE);
-}
-
-/* ---- the emulator thread */
+/* ---- the emulator thread: pacing, sound and the window's events; the session does the rest */
 static DWORD WINAPI run(void *) {
-    fs::path map = P("firmware/mts250a/250a/cfc_250a_181116.bin"), org = P("firmware/mts250a/250a/MTS250A_MOF_56MB.bin"), fl = P("run/mof.bin"), snap = P("run/window.snap"); std::error_code e;
-    fs::create_directories(P("run"), e); uart_out = uart; audio_out = sound; blank();
-    bool have = fs::exists(fl, e); if (!mach_init((have ? fl : org).string().c_str())) { note(FAILED, "펌웨어 파일을 읽을 수 없습니다"); return 0; }
-    mach_mark();
-    if (!have) {
-        note(PREPARING, "처음 실행 준비 중 (한 번만 합니다)"); bool ok; prep = true; try { ok = prepare(fl); } catch (std::exception &) { ok = false; } prep = false;
-        if (!ok) { note(ending() ? STOPPED : FAILED, "처음 실행 준비에 실패했습니다. firmware 폴더에 업데이트 자료가 모두 있는지 확인하세요"); return 0; }
-        mach_cold();
-    }
-    if (!card_open(map.string().c_str())) { note(FAILED, "지도 카드 이미지를 열 수 없습니다"); return 0; }
-    if (fs::exists(snap, e) && !mach_load(snap.string().c_str())) {                 /* made by another build: start from power-on */
-        std::string f = slurp(fl); mach_cold(); if (f.size() == FLASH_SIZE) memcpy(flash, f.data(), FLASH_SIZE); }
-    note(RUNNING, ""); timeBeginPeriod(1);
-    double w0 = now(), mark = w0, shown = 0; u64 v0 = cpu.icount, vm = v0; double kdown[10] = {}, kup[10] = {}, tdown = 0, tup = 0; bool kheld[10] = {};
+    audio_out = sound; blank();
+    auto note2 = [](int st, const char *t) { note((State)st, t); };
+    auto prog = [](int p) { Lock l; info.speed = p; };
+    auto cons = [](char ch) { if (ch) { Lock l; if (con.size() < 1u << 20) con += ch; } };
+    if (!S.begin((root / "firmware/mts250a").string(), (root / "run").string(), note2, prog, cons)) return 0;   /* begin set the failure note */
+    timeBeginPeriod(1);
+    auto emu = [] { return (double)S.clock() / SEC; };
+    double w0 = now(), mark = w0, shown = 0; u64 v0 = S.clock(), vm = v0; double kdown[10] = {}, kup[10] = {}, tdown = 0, tup = 0; bool kheld[10] = {};
     for (;;) {
         std::deque<Ev> q; bool end; { Lock l; q.swap(evq); end = quit; }
         for (auto &v : q) switch (v.kind) {
-            case 'k': if (v.b) { key_set(v.a, 1); kdown[v.a] = emu(); kup[v.a] = 0; kheld[v.a] = true; } else if (kheld[v.a]) kup[v.a] = max(emu(), kdown[v.a] + 0.4); break;   /* the firmware ignores shorter presses */
-            case 't': if (v.a) { if (!tdown) tdown = emu(); tup = 0; touch_set(1, 57 + v.b * (3938 - 57) / 399, 3971 + v.c * (247 - 3971) / 233); } else if (tdown) tup = max(emu(), tdown + 0.2); break;
-            case 'c': mach_key(1, v.s.c_str(), (int)v.s.size()); break;
-            case 'i': alt_level = v.a; break;
-            case 'g': gps_parse(v.s.c_str()); break;
-            case 'd': gps.kmh = v.a == -999 ? 0 : min(max(gps.kmh + v.a, 0.0), 150.0); gps.head = fmod(gps.head + v.b + 360, 360); break;
-            case 's': note(SAVING, "저장 중"); { bool ok = save_state(); note(RUNNING, ok ? "" : "상태를 저장하지 못했습니다"); } w0 = now(); v0 = cpu.icount; break;
-            case 'p': for (int i = 0; i < 10; i++) { key_set(i, 0); kheld[i] = false; kup[i] = 0; } tdown = tup = 0; mach_cold(); card_open(map.string().c_str()); note(RUNNING, ""); w0 = now(); v0 = vm = cpu.icount; blank(); break;
+            case 'k': if (v.b) { S.key(v.a, 1); kdown[v.a] = emu(); kup[v.a] = 0; kheld[v.a] = true; } else if (kheld[v.a]) kup[v.a] = max(emu(), kdown[v.a] + 0.4); break;   /* the firmware ignores shorter presses */
+            case 't': if (v.a) { if (!tdown) tdown = emu(); tup = 0; S.touch(1, v.b, v.c); } else if (tdown) tup = max(emu(), tdown + 0.2); break;
+            case 'c': S.type(v.s.c_str()); break;
+            case 'i': S.ignition(v.a); break;
+            case 'g': S.gpsSet(v.s.c_str()); break;
+            case 'd': S.drive(v.a, v.b); break;
+            case 's': note(SAVING, "저장 중"); { bool ok = S.save(); note(RUNNING, ok ? "" : "상태를 저장하지 못했습니다"); } w0 = now(); v0 = S.clock(); break;
+            case 'p': for (int i = 0; i < 10; i++) { S.key(i, 0); kheld[i] = false; kup[i] = 0; } tdown = tup = 0; S.powerCycle(); note(RUNNING, ""); w0 = now(); v0 = vm = S.clock(); blank(); break;
         }
-        { Lock l; info.lat = gps.lat; info.lon = gps.lon; info.head = gps.head; info.kmh = gps.kmh; }
+        { double la, lo, he, km; int on; S.gpsState(&la, &lo, &he, &km, &on); Lock l; info.lat = la; info.lon = lo; info.head = he; info.kmh = km; }
         if (end) break;
-        double t = now(), due = (t - w0) - (double)(cpu.icount - v0) / SEC;
-        if (due > 0.25) { w0 = t; v0 = cpu.icount; due = 0.01; }                    /* too slow to keep up: do not catch up */
-        if (cpu.halted) { note(FAILED, "CPU가 멈췄습니다. 전원을 다시 켜세요"); WaitForSingleObject(wake, 200); continue; }
+        double t = now(), due = (t - w0) - (double)(S.clock() - v0) / SEC;
+        if (due > 0.25) { w0 = t; v0 = S.clock(); due = 0.01; }                      /* too slow to keep up: do not catch up */
+        if (S.halted()) { note(FAILED, "CPU가 멈췄습니다. 전원을 다시 켜세요"); WaitForSingleObject(wake, 200); continue; }
         if (due < 0.002) { WaitForSingleObject(wake, 3); continue; }
-        mach_run(cpu.icount + (u64)(min(due, 0.02) * SEC));
-        for (int i = 0; i < 10; i++) if (kup[i] && emu() >= kup[i]) { key_set(i, 0); kup[i] = 0; kheld[i] = false; }
-        if (tup && emu() >= tup) { touch_set(0, 0, 0); tup = tdown = 0; }
+        S.step((u64)(min(due, 0.02) * SEC));
+        for (int i = 0; i < 10; i++) if (kup[i] && emu() >= kup[i]) { S.key(i, 0); kup[i] = 0; kheld[i] = false; }
+        if (tup && emu() >= tup) { S.touch(0, 0, 0); tup = tdown = 0; }
         t = now(); if (t - shown > 0.033) { shown = t; show(); }
-        if (t - mark >= 1) { Lock l; info.speed = (int)((double)(cpu.icount - vm) / SEC / (t - mark) * 100 + 0.5); info.t = emu(); mark = t; vm = cpu.icount; }
+        if (t - mark >= 1) { Lock l; info.speed = (int)((double)(S.clock() - vm) / SEC / (t - mark) * 100 + 0.5); info.t = emu(); mark = t; vm = S.clock(); }
     }
-    for (int i = 0; i < 10; i++) key_set(i, 0);
-    touch_set(0, 0, 0);
-    close_out(); note(SAVING, "저장 중"); if (!cpu.halted && emu() > 1) save_state(); timeEndPeriod(1); note(STOPPED, ""); return 0;
+    for (int i = 0; i < 10; i++) S.key(i, 0);
+    S.touch(0, 0, 0);
+    close_out(); note(SAVING, "저장 중"); if (!S.halted() && emu() > 1) S.save(); timeEndPeriod(1); note(STOPPED, ""); return 0;
 }
 
 /* ---- called by the window */

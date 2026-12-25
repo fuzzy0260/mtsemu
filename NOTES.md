@@ -31,7 +31,17 @@
 - `sh tools/bw.sh` -> `win/build/mtsemu.exe`. 실행 파일 위쪽 폴더에서 `firmware/mts250a`를 찾고 `run/`에 쓴다.
 - `run/mof.bin`이 없으면 provision.sh와 같은 일을 스스로 한다(약 15초). 만든 플래시는 스크립트 결과와 바이트까지 같다.
 - 닫으면 `run/window.snap`에 상태를 저장하고 다음에 이어서 시작한다. 지우면 `run/mof.bin`으로 새로 부팅.
-- player.cpp = 에뮬 스레드·소리·저장, main.cpp = 창·메뉴·콘솔, card.h = mkcard.py의 C++판.
+- player.cpp = 에뮬 스레드·소리·저장(얇은 플랫폼 계층), main.cpp = 창·메뉴·콘솔, card.h = mkcard.py의 C++판(core/).
+- 부팅·provision·스냅샷·입력·GPS는 `core/session.cpp`(Session)로 빼서 안드로이드와 공용. player.cpp는 Session을 호출만 한다.
+
+## 안드로이드 (android/)
+- 시스템 gradle로 빌드: `cd android && gradle assembleDebug`. 필요: SDK(android-35), NDK 28.2.13676358, JDK 17+. SDK 위치는 `android/local.properties`.
+- `app/src/main/cpp/mtsjni.cpp` = 네이티브 스레드·페이싱·AAudio 소리·JNI. 코어 C 파일 + `core/session.cpp`를 ndk-build(Android.mk)로 같이 컴파일. `Application.mk`에 `APP_STL := c++_static`(session.cpp가 std::filesystem 사용).
+- 자바: `MainActivity`(화면+버튼 바+메뉴), `DeviceView`(400×234 프레임버퍼를 1:1 스케일로 그림, 터치 매핑), `PlayerService`(포그라운드+위치 업데이트+웨이크락), `Native`(JNI 선언), `Setup`(펌웨어 경로·존재 확인).
+- 펌웨어/쓰기 파일은 앱 전용 외부 폴더 `getExternalFilesDir()/firmware/mts250a`, `.../run`. 저장소 권한 불필요.
+- 폰 GPS는 절대 좌표라 코어의 추측항법을 끈다: `gps.feed=1`(Session::gpsFeed, dev.c gps_tick). 알터네이터 선이 없으니 `ignition(1)` 고정.
+- MSVC 전용 `_fseeki64/_ftelli64`는 dev.c에서 `FSEEK64/FTELL64` 매크로로 분기(비 Windows는 `fseeko64/ftello64`).
+- 빌드는 arm64-v8a·armeabi-v7a·x86_64(에뮬레이터용). 코어 로직은 Windows(동일 session.cpp)에서 provision→지도·주행까지 검증함. 실기기 운행 시험은 사용자 몫.
 
 ## QNX 셸과 숨은 화면
 - 시리얼 콘솔(SCIF1)에 ksh가 떠 있다. 창에서는 F12, 명령줄에서는 -k.

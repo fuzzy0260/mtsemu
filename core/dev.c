@@ -7,6 +7,13 @@
 #include <time.h>
 #include <math.h>
 #define NOW sh4_now(&cpu)
+#ifdef _WIN32                                   /* 64-bit file seek: MSVC vs. everything else */
+#define FSEEK64 _fseeki64
+#define FTELL64 _ftelli64
+#else
+#define FSEEK64 fseeko64
+#define FTELL64 ftello64
+#endif
 int log_dev; void (*audio_out)(const int16_t *, int);
 #define LOG(...) do { if (log_dev) { log_dev--; fprintf(stderr, __VA_ARGS__); } } while (0)
 
@@ -17,9 +24,9 @@ static struct ovl { u32 lba; struct ovl *next; u8 d[512]; } *ovl[1024];
 int card_open(const char *p) {
     if (cf) fclose(cf);
     for (int i = 0; i < 1024; i++) while (ovl[i]) { struct ovl *o = ovl[i]; ovl[i] = o->next; free(o); }
-    cf = fopen(p, "rb"); if (!cf) return 0; _fseeki64(cf, 0, SEEK_END); cf_sec = (u32)(_ftelli64(cf) / 512); hd.st = 0x50; hd.er = 1; hd.cnt = hd.s = 1; return 1; }
+    cf = fopen(p, "rb"); if (!cf) return 0; FSEEK64(cf, 0, SEEK_END); cf_sec = (u32)(FTELL64(cf) / 512); hd.st = 0x50; hd.er = 1; hd.cnt = hd.s = 1; return 1; }
 static struct ovl *ovl_find(u32 l) { for (struct ovl *o = ovl[l & 1023]; o; o = o->next) if (o->lba == l) return o; return 0; }
-static void sec_rd(u32 l, u8 *b) { struct ovl *o = ovl_find(l); if (o) { memcpy(b, o->d, 512); return; } memset(b, 0, 512); if (l < cf_sec) { _fseeki64(cf, (long long)l * 512, SEEK_SET); (void)!fread(b, 1, 512, cf); } }
+static void sec_rd(u32 l, u8 *b) { struct ovl *o = ovl_find(l); if (o) { memcpy(b, o->d, 512); return; } memset(b, 0, 512); if (l < cf_sec) { FSEEK64(cf, (long long)l * 512, SEEK_SET); (void)!fread(b, 1, 512, cf); } }
 static void sec_wr(u32 l, const u8 *b) { struct ovl *o = ovl_find(l); if (!o) { o = malloc(sizeof *o); o->lba = l; o->next = ovl[l & 1023]; ovl[l & 1023] = o; } memcpy(o->d, b, 512); }
 static void hd_irq(int on) { hd.irq = on; ext_irq(10, on && !(hd.ctl & 2)); }
 static u32 hd_lba(void) { if (hd.dh & 0x40) return (hd.dh & 15u) << 24 | hd.ch << 16 | hd.cl << 8 | hd.s; return ((hd.ch << 8 | hd.cl) * 16u + (hd.dh & 15)) * 63 + hd.s - 1; }
@@ -183,7 +190,7 @@ int dev_wr(u32 a, int size, u32 v) {
 /* ---- GPS and dead reckoning module on SCIF2, 115200 baud: one $LGGDR (position) and one $LGGSV (satellites) line a second.
    Coordinates are WGS84 degrees * 1e7. The two hex digits before CR LF are the xor of everything between '$' and them. */
 int mach_listening(int p);
-struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
+struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0, 0 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
 static u64 gps_t; static char gps_c[64]; static int gps_n;
 static int gps_read(const char *s, struct Gps *g) {                                 /* lat,lon[,heading[,km/h]] */
     double v[4] = { 0 }; int n = 0; if (!strcmp(s, "off")) { g->on = 0; return 1; }
@@ -201,7 +208,7 @@ void gps_rx(u8 v) {
 }
 static void gps_tick(void) {
     if (gps_t > NOW + SEC) gps_t = 0; if (NOW < gps_t) return; gps_t = NOW - NOW % SEC + SEC; if (!mach_listening(2)) return;
-    if (gps.kmh > 0) { double m = gps.kmh / 3.6, h = gps.head * 0.017453292519943; gps.lat += m * cos(h) / 111000; gps.lon += m * sin(h) / (111320 * cos(gps.lat * 0.017453292519943)); }
+    if (!gps.feed && gps.kmh > 0) { double m = gps.kmh / 3.6, h = gps.head * 0.017453292519943; gps.lat += m * cos(h) / 111000; gps.lon += m * sin(h) / (111320 * cos(gps.lat * 0.017453292519943)); }
     static time_t t0; static u64 n0; if (!t0 || NOW < n0) { t0 = time(0); n0 = NOW; } time_t t = t0 + 9 * 3600 + (time_t)((NOW - n0) / SEC); struct tm *u = gmtime(&t);
     char d[24], b[380]; snprintf(d, sizeof d, "%02d%02d%04d,%02d%02d%02d", u->tm_mday, u->tm_mon + 1, u->tm_year + 1900, u->tm_hour, u->tm_min, u->tm_sec); double la = gps.lat * 1e7, lo = gps.lon * 1e7;
     /* date as ddmmyyyy, time (Korean: the unit shows it unchanged), time quality, A/V, lat, N, lon, E, fix 3D, hdop, pdop, speed, heading, odometer, satellites seen/used, situation, antenna, verified, -, gyro sum, nominal, scale, pulses, speed scale, gyro ok, odometer ok, - */

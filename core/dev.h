@@ -16,7 +16,7 @@ void irq_set(int evt, int on);
 void mcu_rx(u8 v);
 void mcu_send(int cmd, int a, int b, double after);
 void key_set(int bit, int down);
-extern struct Gps { int on; double lat, lon, head, kmh; } gps;   /* WGS84 degrees; a change is reported with the next second */
+extern struct Gps { int on; double lat, lon, head, kmh; int feed; } gps;   /* WGS84 degrees; a change is reported with the next second. feed: position is set from outside each second, so do not move it here */
 int gps_check(const char *s);                  /* the same test without changing anything */
 int gps_parse(const char *s);                  /* "37.5665,126.978[,heading]" or "off"; 0 when it is neither or outside Korea */
 void gps_rx(u8 v);                             /* byte from the unit to the receiver */
