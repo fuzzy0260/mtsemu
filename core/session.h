@@ -22,7 +22,8 @@ struct Session {
     bool begin(const std::string &firmwareDir, const std::string &runDir,
                std::function<void(int, const char *)> note,
                std::function<void(int)> progress,
-               std::function<void(char)> console);
+               std::function<void(char)> console,
+               bool resume = true);                  /* resume: load saved state if present; false = always fresh power-on */
 
     void step(uint64_t instructions);            /* run this many instruction clocks */
     bool halted();
@@ -34,6 +35,7 @@ struct Session {
     void type(const char *s);                    /* console input */
     void powerCycle();                           /* flash keeps its contents */
     bool save();                                 /* saved state -> runDir/window.snap, all or nothing */
+    bool loadState();                            /* load runDir/window.snap now; false if none/failed (then fresh power-on) */
 
     void ignition(int on);                       /* alternator signal */
     void gpsSet(const char *s);                  /* "lat,lon[,heading[,km/h]]" or "off" */

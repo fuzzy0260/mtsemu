@@ -26,8 +26,9 @@ public class PlayerService extends Service {
     private final LocationListener loc = new LocationListener() {
         @Override public void onLocationChanged(Location l) {
             double kmh = l.hasSpeed() ? l.getSpeed() * 3.6 : 0;
-            if (l.hasBearing() && kmh > 1) lastHead = l.getBearing();     // a still phone reports noisy bearings
-            Native.gps(l.getLatitude(), l.getLongitude(), lastHead, kmh, 1);
+            if (l.hasBearing() && kmh > 5) lastHead = l.getBearing();      // 멈춘 폰의 방위는 무의미하므로 주행 시만
+            float acc = l.hasAccuracy() ? l.getAccuracy() : 0f;
+            Native.gps(l.getLatitude(), l.getLongitude(), lastHead, kmh, 1, acc);   // 원 데이터 그대로 — 보정은 기기(tg_position)가 한다
         }
         @Override public void onProviderEnabled(String p) {}
         @Override public void onProviderDisabled(String p) {}
@@ -50,7 +51,8 @@ public class PlayerService extends Service {
             started = true;
             if (!wake.isHeld()) wake.acquire();
             Native.start(Setup.fwDir(this).getAbsolutePath().getBytes(StandardCharsets.UTF_8),
-                         Setup.runDir(this).getAbsolutePath().getBytes(StandardCharsets.UTF_8));
+                         Setup.runDir(this).getAbsolutePath().getBytes(StandardCharsets.UTF_8),
+                         Setup.resume(this));
             startGps();
         }
         return START_STICKY;

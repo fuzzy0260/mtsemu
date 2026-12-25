@@ -190,14 +190,16 @@ int dev_wr(u32 a, int size, u32 v) {
 /* ---- GPS and dead reckoning module on SCIF2, 115200 baud: one $LGGDR (position) and one $LGGSV (satellites) line a second.
    Coordinates are WGS84 degrees * 1e7. The two hex digits before CR LF are the xor of everything between '$' and them. */
 int mach_listening(int p);
-struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0, 0 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
+struct Gps gps = { 1, 37.4645265, 127.0427813, 0, 0, 0, 1.5, 8 };     /* the place hercules falls back to (Bessel 37.4617309, 127.0448989) */
 static u64 gps_t; static char gps_c[64]; static int gps_n;
-static int gps_read(const char *s, struct Gps *g) {                                 /* lat,lon[,heading[,km/h]] */
-    double v[4] = { 0 }; int n = 0; if (!strcmp(s, "off")) { g->on = 0; return 1; }
-    while (n < 4) { char *e; v[n] = strtod(s, &e); if (e == s) break; n++; s = e + strspn(e, " ,"); }
+static int gps_read(const char *s, struct Gps *g) {                                 /* lat,lon[,heading[,km/h[,hdop[,sat]]]] */
+    double v[6] = { 0 }; int n = 0; if (!strcmp(s, "off")) { g->on = 0; return 1; }
+    while (n < 6) { char *e; v[n] = strtod(s, &e); if (e == s) break; n++; s = e + strspn(e, " ,"); }
     if (n < 2 || *s) return 0;
     if (!(v[0] > 30 && v[0] < 40 && v[1] > 120 && v[1] < 140 && v[2] >= 0 && v[2] <= 360 && v[3] >= 0 && v[3] <= 200)) return 0;   /* tg_position drops places outside */
-    g->lat = v[0]; g->lon = v[1]; g->head = v[2]; g->kmh = v[3]; g->on = 1; return 1;
+    g->lat = v[0]; g->lon = v[1]; g->head = v[2]; g->kmh = v[3]; g->on = 1;
+    if (n > 4 && v[4] > 0) g->hdop = v[4]; if (n > 5 && v[5] > 0) g->sat = (int)v[5];   /* real fix quality; the unit filters on it */
+    return 1;
 }
 int gps_check(const char *s) { struct Gps g; return gps_read(s, &g); }
 int gps_parse(const char *s) { return gps_read(s, &gps); }
@@ -212,8 +214,11 @@ static void gps_tick(void) {
     static time_t t0; static u64 n0; if (!t0 || NOW < n0) { t0 = time(0); n0 = NOW; } time_t t = t0 + 9 * 3600 + (time_t)((NOW - n0) / SEC); struct tm *u = gmtime(&t);
     char d[24], b[380]; snprintf(d, sizeof d, "%02d%02d%04d,%02d%02d%02d", u->tm_mday, u->tm_mon + 1, u->tm_year + 1900, u->tm_hour, u->tm_min, u->tm_sec); double la = gps.lat * 1e7, lo = gps.lon * 1e7;
     /* date as ddmmyyyy, time (Korean: the unit shows it unchanged), time quality, A/V, lat, N, lon, E, fix 3D, hdop, pdop, speed, heading, odometer, satellites seen/used, situation, antenna, verified, -, gyro sum, nominal, scale, pulses, speed scale, gyro ok, odometer ok, - */
-    snprintf(b, sizeof b, "$LGGDR,%s,%d,%c,%09.0f,N,%010.0f,E,%d,%03d,%03d,%04.0f,%04.0f,0,%02d,%02d,0000,1,1,000,204800,204800,001000,0,1000,Y,Y,0,", d, gps.on ? 2 : 1, gps.on ? 'A' : 'V', la, lo, gps.on ? 3 : 1, gps.on ? 10 : 99, gps.on ? 15 : 99, gps.kmh / 0.36, gps.head * 10, gps.on ? 8 : 0, gps.on ? 8 : 0); gps_line(b);
-    snprintf(b, sizeof b, "$LGGSV,%09.0f,N,%010.0f,E,%.0f,%.0f,%d,%s", la, lo, gps.kmh / 0.36, gps.head * 10, gps.on ? 8 : 0, gps.on ? "0245045120,0545060045,0744030200,1243055300,1542070010,2146040150,2541020240,2943035330," : ""); gps_line(b);
+    int sv = gps.on ? (gps.sat > 0 ? gps.sat : 8) : 0;                 /* real satellite count */
+    int hd = gps.on ? (int)(gps.hdop * 10 + 0.5) : 99; if (hd < 1) hd = 1; if (hd > 999) hd = 999;   /* HDOP*10 */
+    int pd = gps.on ? (int)(gps.hdop * 15 + 0.5) : 99; if (pd < 1) pd = 1; if (pd > 999) pd = 999;   /* PDOP ~ 1.5*HDOP */
+    snprintf(b, sizeof b, "$LGGDR,%s,%d,%c,%09.0f,N,%010.0f,E,%d,%03d,%03d,%04.0f,%04.0f,0,%02d,%02d,0000,1,1,000,204800,204800,001000,0,1000,Y,Y,0,", d, gps.on ? 2 : 1, gps.on ? 'A' : 'V', la, lo, gps.on ? 3 : 1, hd, pd, gps.kmh / 0.36, gps.head * 10, sv, sv); gps_line(b);
+    snprintf(b, sizeof b, "$LGGSV,%09.0f,N,%010.0f,E,%.0f,%.0f,%d,%s", la, lo, gps.kmh / 0.36, gps.head * 10, sv, gps.on ? "0245045120,0545060045,0744030200,1243055300,1542070010,2146040150,2541020240,2943035330," : ""); gps_line(b);
 }
 u64 coral_now(void) { return NOW; } u64 coral_frame_len(void) { return SEC / 60; }
 void dev_tick(void) { audio_tick(); coral_tick(); tp_tick(); ic_tick(); mcu_tick(); gps_tick(); }

@@ -1,6 +1,7 @@
 package kr.pe.podo.mtsemu;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Environment;
 import java.io.File;
 
@@ -9,6 +10,10 @@ import java.io.File;
  * USB or a file manager (Android/data is off-limits on modern phones). Reading it needs the
  * "all files access" permission, which MainActivity asks for. */
 final class Setup {
+    private static SharedPreferences prefs(Context c) { return c.getSharedPreferences("setup", Context.MODE_PRIVATE); }
+    static boolean resume(Context c) { return prefs(c).getBoolean("resume", false); }   // 기본: 새로 시작
+    static void setResume(Context c, boolean v) { prefs(c).edit().putBoolean("resume", v).apply(); }
+
     static File base(Context c) { return new File(Environment.getExternalStorageDirectory(), "mtsemu"); }
     static File fwDir(Context c) { return new File(base(c), "firmware/mts250a"); }
     static File runDir(Context c) { return new File(base(c), "run"); }

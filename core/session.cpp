@@ -84,7 +84,7 @@ bool Session::prepare(const std::string &flashOut) {
 bool Session::begin(const std::string &firmwareDir, const std::string &runDir,
                     std::function<void(int, const char *)> note,
                     std::function<void(int)> progress,
-                    std::function<void(char)> console) {
+                    std::function<void(char)> console, bool resume) {
     fw = firmwareDir; run = runDir; progressCb = progress;
     flashPath = (fs::path(run) / "mof.bin").string(); snapPath = (fs::path(run) / "window.snap").string();
     mapPath = (fs::path(fw) / "250a/cfc_250a_181116.bin").string(); orgPath = (fs::path(fw) / "250a/MTS250A_MOF_56MB.bin").string();
@@ -100,10 +100,17 @@ bool Session::begin(const std::string &firmwareDir, const std::string &runDir,
         mach_cold();
     }
     if (!card_open(mapPath.c_str())) { note(SS_FAILED, "지도 카드 이미지를 열 수 없습니다"); return false; }
-    if (fs::exists(snapPath, e) && !mach_load(snapPath.c_str())) {     /* made by another build: start from power-on */
+    if (resume && fs::exists(snapPath, e) && !mach_load(snapPath.c_str())) {   /* made by another build: start from power-on */
         std::string f = slurp(flashPath); mach_cold(); if (f.size() == FLASH_SIZE) memcpy(flash, f.data(), f.size());
     }
     note(SS_RUNNING, ""); return true;
+}
+
+bool Session::loadState() {
+    std::error_code e; if (!fs::exists(snapPath, e)) return false;
+    if (mach_load(snapPath.c_str())) { card_open(mapPath.c_str()); return true; }
+    std::string f = slurp(flashPath); mach_cold(); if (f.size() == FLASH_SIZE) memcpy(flash, f.data(), f.size());
+    card_open(mapPath.c_str()); return false;
 }
 
 void Session::step(uint64_t n) { mach_run(cpu.icount + n); }
