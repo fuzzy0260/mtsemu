@@ -8,13 +8,15 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.IBinder;
-import android.view.Gravity;
+import android.provider.Settings;
 import android.view.Menu;
 import android.view.MenuItem;
 import android.view.MotionEvent;
-import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.HorizontalScrollView;
@@ -22,7 +24,8 @@ import android.widget.LinearLayout;
 
 public class MainActivity extends Activity {
     private PlayerService svc;
-    private boolean ign = true;
+    private boolean ign = true, started, built;
+    private AlertDialog dlg;
     private final ServiceConnection conn = new ServiceConnection() {
         public void onServiceConnected(ComponentName n, IBinder b) { svc = ((PlayerService.Binder) b).svc(); }
         public void onServiceDisconnected(ComponentName n) { svc = null; }
@@ -35,18 +38,46 @@ public class MainActivity extends Activity {
     @Override protected void onCreate(Bundle s) {
         super.onCreate(s);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+    @Override protected void onResume() { super.onResume(); tryStart(); }   // re-checked after returning from the settings screen
+
+    private boolean hasStorage() {
+        if (Build.VERSION.SDK_INT >= 30) return Environment.isExternalStorageManager();
+        return checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    /* The gate: all-files access, then the firmware, then boot. */
+    private void tryStart() {
+        if (started) return;
+        if (!hasStorage()) { askStorage(); return; }
+        Setup.ensure(this);
         if (!Setup.ready(this)) { needFirmware(); return; }
-        build();
-        requestPermissions(new String[] { android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS }, 1);
+        if (dlg != null) { dlg.dismiss(); dlg = null; }
+        if (!built) { build(); built = true; }
+        started = true;
         Intent i = new Intent(this, PlayerService.class);
         startForegroundService(i);
         bindService(i, conn, BIND_AUTO_CREATE);
+        requestPermissions(new String[] { android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.POST_NOTIFICATIONS }, 1);
     }
 
+    private void askStorage() {
+        if (Build.VERSION.SDK_INT < 30) { requestPermissions(new String[] { android.Manifest.permission.WRITE_EXTERNAL_STORAGE }, 2); return; }
+        show("저장소 권한 필요",
+                "펌웨어를 읽으려면 '모든 파일 접근' 권한이 필요합니다.\n설정 화면에서 mtsemu를 허용한 뒤 돌아와 주세요.\n\n펌웨어를 넣을 폴더:\n" + Setup.base(this).getAbsolutePath(),
+                "설정 열기", () -> {
+                    try { startActivity(new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:" + getPackageName()))); }
+                    catch (Exception e) { try { startActivity(new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)); } catch (Exception e2) {} }
+                }, "닫기", this::finish);
+    }
     private void needFirmware() {
-        new AlertDialog.Builder(this).setTitle("펌웨어 필요").setMessage(Setup.instructions(this))
-                .setPositiveButton("다시 확인", (d, w) -> recreate())
-                .setNegativeButton("닫기", (d, w) -> finish()).setCancelable(false).show();
+        show("펌웨어 필요", Setup.instructions(this), "다시 확인", () -> {}, "닫기", this::finish);
+    }
+    private void show(String title, String msg, String pos, Runnable onPos, String neg, Runnable onNeg) {
+        if (dlg != null) dlg.dismiss();
+        dlg = new AlertDialog.Builder(this).setTitle(title).setMessage(msg).setCancelable(false)
+                .setPositiveButton(pos, (d, w) -> onPos.run())
+                .setNegativeButton(neg, (d, w) -> onNeg.run()).show();
     }
 
     private void build() {
@@ -71,6 +102,7 @@ public class MainActivity extends Activity {
     }
 
     @Override public void onRequestPermissionsResult(int code, String[] p, int[] r) {
+        if (code == 2) { tryStart(); return; }                 // storage (<30) answered
         for (int i = 0; i < p.length; i++)
             if (p[i].equals(android.Manifest.permission.ACCESS_FINE_LOCATION) && i < r.length && r[i] == PackageManager.PERMISSION_GRANTED && svc != null) svc.onLocationGranted();
     }
@@ -94,7 +126,7 @@ public class MainActivity extends Activity {
         finish();
     }
     @Override protected void onDestroy() {
-        if (isFinishing()) { try { unbindService(conn); } catch (Exception e) {} stopService(new Intent(this, PlayerService.class)); }
+        if (isFinishing() && started) { try { unbindService(conn); } catch (Exception e) {} stopService(new Intent(this, PlayerService.class)); }
         super.onDestroy();
     }
 }

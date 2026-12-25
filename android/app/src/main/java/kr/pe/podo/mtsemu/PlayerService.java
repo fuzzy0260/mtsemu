@@ -43,7 +43,7 @@ public class PlayerService extends Service {
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
         Notification n = new Notification.Builder(this, CH)
-                .setContentTitle("MTS-250A").setContentText("내비게이션 실행 중")
+                .setContentTitle("mtsemu").setContentText("MTS-250A 내비게이션 실행 중")
                 .setSmallIcon(R.drawable.ic_launcher).setOngoing(true).build();
         startForeground(1, n);
         if (!started) {

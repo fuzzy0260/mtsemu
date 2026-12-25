@@ -38,7 +38,8 @@
 - 시스템 gradle로 빌드: `cd android && gradle assembleDebug`. 필요: SDK(android-35), NDK 28.2.13676358, JDK 17+. SDK 위치는 `android/local.properties`.
 - `app/src/main/cpp/mtsjni.cpp` = 네이티브 스레드·페이싱·AAudio 소리·JNI. 코어 C 파일 + `core/session.cpp`를 ndk-build(Android.mk)로 같이 컴파일. `Application.mk`에 `APP_STL := c++_static`(session.cpp가 std::filesystem 사용).
 - 자바: `MainActivity`(화면+버튼 바+메뉴), `DeviceView`(400×234 프레임버퍼를 1:1 스케일로 그림, 터치 매핑), `PlayerService`(포그라운드+위치 업데이트+웨이크락), `Native`(JNI 선언), `Setup`(펌웨어 경로·존재 확인).
-- 펌웨어/쓰기 파일은 앱 전용 외부 폴더 `getExternalFilesDir()/firmware/mts250a`, `.../run`. 저장소 권한 불필요.
+- 펌웨어/쓰기 파일은 공개 폴더 `/storage/emulated/0/mtsemu/firmware/mts250a`, `.../run`(Android/data는 폰에서 접근 불가라). 읽기엔 `MANAGE_EXTERNAL_STORAGE`(모든 파일 접근) 필요 — MainActivity가 설정 화면으로 보냄(API<30은 WRITE_EXTERNAL_STORAGE 런타임). 앱이 `Setup.ensure()`로 폴더를 미리 만든다.
+- 화면(DeviceView)은 도트 그대로(filterBitmap=false) 뷰 전체를 채움(FILL, 비율 무시). 앱 이름(app_name)·런처 라벨 = mtsemu.
 - 폰 GPS는 절대 좌표라 코어의 추측항법을 끈다: `gps.feed=1`(Session::gpsFeed, dev.c gps_tick). 알터네이터 선이 없으니 `ignition(1)` 고정.
 - MSVC 전용 `_fseeki64/_ftelli64`는 dev.c에서 `FSEEK64/FTELL64` 매크로로 분기(비 Windows는 `fseeko64/ftello64`).
 - 빌드는 arm64-v8a·armeabi-v7a·x86_64(에뮬레이터용). 코어 로직은 Windows(동일 session.cpp)에서 provision→지도·주행까지 검증함. 실기기 운행 시험은 사용자 몫.

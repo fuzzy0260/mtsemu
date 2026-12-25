@@ -1,15 +1,20 @@
 package kr.pe.podo.mtsemu;
 
 import android.content.Context;
+import android.os.Environment;
 import java.io.File;
 
 /* Where the firmware and the writable files live, and whether the firmware is present.
- * Both sit in the app's own external folder, so no storage permission is needed: the user
- * copies the MTS-250A update files there over USB or with a file manager. */
+ * A public top-level folder /storage/emulated/0/mtsemu so the user can copy firmware over
+ * USB or a file manager (Android/data is off-limits on modern phones). Reading it needs the
+ * "all files access" permission, which MainActivity asks for. */
 final class Setup {
-    static File base(Context c) { return c.getExternalFilesDir(null); }
+    static File base(Context c) { return new File(Environment.getExternalStorageDirectory(), "mtsemu"); }
     static File fwDir(Context c) { return new File(base(c), "firmware/mts250a"); }
     static File runDir(Context c) { return new File(base(c), "run"); }
+
+    /* Make the folders so the user has a place to copy into. */
+    static void ensure(Context c) { fwDir(c).mkdirs(); runDir(c).mkdirs(); }
 
     static boolean ready(Context c) {
         File f = fwDir(c);

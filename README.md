@@ -37,13 +37,14 @@ LG의 차량용 텔레매틱스 내비게이션 MTS-250A(Renesas **SH7760**, QNX
     cd android
     gradle assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 
-SDK 위치는 `android/local.properties`의 `sdk.dir`로 지정합니다. 설치한 뒤, 펌웨어를 **앱 전용 폴더**에 복사합니다(저장소 권한 불필요):
+SDK 위치는 `android/local.properties`의 `sdk.dir`로 지정합니다. 처음 실행하면 **모든 파일 접근** 권한을 묻습니다(설정에서 mtsemu 허용). 그다음 아래 공개 폴더에 펌웨어를 복사합니다:
 
-    /sdcard/Android/data/kr.pe.podo.mtsemu/files/firmware/mts250a/...
+    /내장저장소/mtsemu/firmware/mts250a/...   (= /storage/emulated/0/mtsemu/...)
 
-PC의 `firmware/mts250a` 폴더를 통째로 넣으면 됩니다(앱을 한 번 실행하면 그 폴더가 생깁니다). 처음 실행 때 쓰기 파티션을 만드느라 15초쯤 걸립니다.
+PC의 `firmware/mts250a` 폴더를 통째로 넣으면 됩니다(앱이 `mtsemu` 폴더를 미리 만들어 둡니다). 쓰기 파일은 `/내장저장소/mtsemu/run`에 생깁니다. 처음 부팅 때 쓰기 파티션을 만드느라 15초쯤 걸립니다.
 
-- 화면을 손가락으로 누르면 터치, 아래 단추는 앞면 버튼(NAVI 등)입니다.
+- 화면은 도트 그대로(보간 없이) 전체 화면을 채웁니다.
+- 손가락으로 화면을 누르면 터치, 아래 단추는 앞면 버튼(NAVI 등)입니다.
 - 위치 권한을 허용하면 폰 GPS 좌표가 기기에 들어가, 달리는 동안 교차로 안내·음성·재탐색이 나옵니다. 권한이 없거나 신호가 없으면 기본 위치(양재동)에 머뭅니다.
 - 화면을 꺼도 포그라운드 서비스로 계속 돌아갑니다(주행 중 안내 유지). 메뉴에서 전원 다시 켜기·시동·저장·종료를 할 수 있습니다.
 
